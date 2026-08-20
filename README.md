@@ -108,51 +108,30 @@ The configuration file is saved at `nodemcu-relay.yaml`:
 esphome:
   name: nodemcu-switch
   friendly_name: "NodeMCU Relay Switch"
-  # Runs after components are setup
+  # Runs after all hardware and preferences are restored
   on_boot:
-    priority: 250.0
+    priority: -100
     then:
+      - delay: 500ms
+      # If Remember Last State is turned OFF, force relay to start in OFF state
       - lambda: |-
-          // Publish initial states of settings to Web UI
-          id(remember_last_state).publish_state(id(remember_state_enabled));
-          id(physical_priority_mode).publish_state(id(strict_priority_enabled));
-
-          // Restore relay state from flash memory if remember feature is enabled
-          if (id(remember_state_enabled)) {
-            if (id(saved_relay_state)) {
-              id(relay_1).turn_on();
-            } else {
-              id(relay_1).turn_off();
-            }
-          } else {
+          if (!id(remember_last_state).state) {
             id(relay_1).turn_off();
           }
-      - delay: 1s
+      - delay: 500ms
       - globals.set:
           id: system_ready
           value: 'true'
 
 esp8266:
   board: nodemcuv2
-  restore_from_flash: true
+  restore_from_flash: true  # Store preferences to Flash EEPROM (survives complete power cuts)
 
-# Persistent Flash Variables (Survive Complete Power Outages & Restarts)
+# Write all state changes to SPI Flash immediately (0s delay instead of 60s default)
+preferences:
+  flash_write_interval: 0s
+
 globals:
-  - id: saved_relay_state
-    type: bool
-    restore_value: yes
-    initial_value: 'false'
-
-  - id: remember_state_enabled
-    type: bool
-    restore_value: yes
-    initial_value: 'true'
-
-  - id: strict_priority_enabled
-    type: bool
-    restore_value: yes
-    initial_value: 'false'
-
   - id: system_ready
     type: bool
     restore_value: no
@@ -189,7 +168,7 @@ web_server:
 
 # Interactive Web UI & Home Assistant Controls
 switch:
-  # 1. Main 5V Relay Control (D5 / GPIO14)
+  # 1. Main 5V Relay Control (D5 / GPIO14) - Hardware State Persisted in Flash
   - platform: gpio
     pin:
       number: D5
@@ -197,49 +176,31 @@ switch:
     id: relay_1
     name: "Relay Switch"
     icon: "mdi:power-socket-us"
-    restore_mode: ALWAYS_OFF  # State restored from flash via on_boot logic
-    on_turn_on:
-      - globals.set:
-          id: saved_relay_state
-          value: 'true'
-    on_turn_off:
-      - globals.set:
-          id: saved_relay_state
-          value: 'false'
+    restore_mode: RESTORE_DEFAULT_OFF  # Automatically restored from flash on power restoration
 
-  # 2. Web UI Control: Remember Last State on Power Outage
+  # 2. Web UI Control: Remember Last State Preference (Persisted in Flash)
   - platform: template
     id: remember_last_state
     name: "Remember Last State"
     icon: "mdi:memory"
-    lambda: 'return id(remember_state_enabled);'
+    restore_mode: RESTORE_DEFAULT_ON  # Restored from flash across power cuts
+    optimistic: true
     turn_on_action:
-      - globals.set:
-          id: remember_state_enabled
-          value: 'true'
-      - lambda: 'id(remember_last_state).publish_state(true);'
+      - logger.log: "Remember Last State feature ENABLED"
     turn_off_action:
-      - globals.set:
-          id: remember_state_enabled
-          value: 'false'
-      - lambda: 'id(remember_last_state).publish_state(false);'
+      - logger.log: "Remember Last State feature DISABLED"
 
-  # 3. Web UI Control: Physical Wall Switch Priority Mode
+  # 3. Web UI Control: Physical Wall Switch Priority Mode (Persisted in Flash)
   - platform: template
     id: physical_priority_mode
     name: "Physical Switch Priority Mode"
     icon: "mdi:wall-sconce-flat"
-    lambda: 'return id(strict_priority_enabled);'
+    restore_mode: RESTORE_DEFAULT_OFF  # Restored from flash across power cuts
+    optimistic: true
     turn_on_action:
-      - globals.set:
-          id: strict_priority_enabled
-          value: 'true'
-      - lambda: 'id(physical_priority_mode).publish_state(true);'
+      - logger.log: "Physical Switch Priority ENABLED (1-to-1 tracking)"
     turn_off_action:
-      - globals.set:
-          id: strict_priority_enabled
-          value: 'false'
-      - lambda: 'id(physical_priority_mode).publish_state(false);'
+      - logger.log: "2-Way Toggle Mode ENABLED (Balanced)"
 
 # Physical 2-Pin Wall Switch (D2 / GPIO4) with Priority & Debounce
 binary_sensor:
@@ -258,7 +219,7 @@ binary_sensor:
               lambda: 'return id(system_ready);'
             then:
               - lambda: |-
-                  if (id(strict_priority_enabled)) {
+                  if (id(physical_priority_mode).state) {
                     // Strict Physical Priority: Relay directly tracks the physical switch position
                     if (x) {
                       id(relay_1).turn_on();
