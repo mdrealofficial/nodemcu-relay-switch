@@ -108,10 +108,25 @@ The configuration file is saved at `nodemcu-relay.yaml`:
 esphome:
   name: nodemcu-switch
   friendly_name: "NodeMCU Relay Switch"
-  # Enable switch actions only after boot state restoration completes (prevents false toggle on startup)
+  # Runs after components are setup
   on_boot:
-    priority: -100
+    priority: 250.0
     then:
+      - lambda: |-
+          // Publish initial states of settings to Web UI
+          id(remember_last_state).publish_state(id(remember_state_enabled));
+          id(physical_priority_mode).publish_state(id(strict_priority_enabled));
+
+          // Restore relay state from flash memory if remember feature is enabled
+          if (id(remember_state_enabled)) {
+            if (id(saved_relay_state)) {
+              id(relay_1).turn_on();
+            } else {
+              id(relay_1).turn_off();
+            }
+          } else {
+            id(relay_1).turn_off();
+          }
       - delay: 1s
       - globals.set:
           id: system_ready
@@ -119,10 +134,25 @@ esphome:
 
 esp8266:
   board: nodemcuv2
-  restore_from_flash: true  # Saves relay state to flash memory to survive power cuts
+  restore_from_flash: true
 
-# Global flag to ignore initial physical switch reading during boot
+# Persistent Flash Variables (Survive Complete Power Outages & Restarts)
 globals:
+  - id: saved_relay_state
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+
+  - id: remember_state_enabled
+    type: bool
+    restore_value: yes
+    initial_value: 'true'
+
+  - id: strict_priority_enabled
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+
   - id: system_ready
     type: bool
     restore_value: no
@@ -130,7 +160,7 @@ globals:
 
 # Home Assistant Native API
 api:
-  reboot_timeout: 0s  # Disable auto-reboot when HA is disconnected (maintains physical switch priority)
+  reboot_timeout: 0s
 
 # OTA Updates (wirelessly over Wi-Fi)
 ota:
@@ -144,7 +174,7 @@ wifi:
   ssid: "Digi5 Ltd"
   password: "Real7235"
   fast_connect: true
-  reboot_timeout: 0s  # Disable auto-reboot when router is offline (physical switch always works instantly)
+  reboot_timeout: 0s
 
   # Fallback hotspot if router is offline
   ap:
@@ -157,18 +187,61 @@ captive_portal:
 web_server:
   port: 80
 
-# 5V Relay Control Output (D5 / GPIO14) with Last State Memory
+# Interactive Web UI & Home Assistant Controls
 switch:
+  # 1. Main 5V Relay Control (D5 / GPIO14)
   - platform: gpio
     pin:
       number: D5
-      inverted: true  # Active-LOW: ON = 0V (LOW triggers relay), OFF = 3.3V (HIGH turns it off)
+      inverted: true  # Active-LOW logic
     id: relay_1
     name: "Relay Switch"
     icon: "mdi:power-socket-us"
-    restore_mode: RESTORE_DEFAULT_OFF  # Remembers last state across reboots / power loss
+    restore_mode: ALWAYS_OFF  # State restored from flash via on_boot logic
+    on_turn_on:
+      - globals.set:
+          id: saved_relay_state
+          value: 'true'
+    on_turn_off:
+      - globals.set:
+          id: saved_relay_state
+          value: 'false'
 
-# Physical 2-Pin Wall Switch (D2 / GPIO4) with Boot Shield
+  # 2. Web UI Control: Remember Last State on Power Outage
+  - platform: template
+    id: remember_last_state
+    name: "Remember Last State"
+    icon: "mdi:memory"
+    lambda: 'return id(remember_state_enabled);'
+    turn_on_action:
+      - globals.set:
+          id: remember_state_enabled
+          value: 'true'
+      - lambda: 'id(remember_last_state).publish_state(true);'
+    turn_off_action:
+      - globals.set:
+          id: remember_state_enabled
+          value: 'false'
+      - lambda: 'id(remember_last_state).publish_state(false);'
+
+  # 3. Web UI Control: Physical Wall Switch Priority Mode
+  - platform: template
+    id: physical_priority_mode
+    name: "Physical Switch Priority Mode"
+    icon: "mdi:wall-sconce-flat"
+    lambda: 'return id(strict_priority_enabled);'
+    turn_on_action:
+      - globals.set:
+          id: strict_priority_enabled
+          value: 'true'
+      - lambda: 'id(physical_priority_mode).publish_state(true);'
+    turn_off_action:
+      - globals.set:
+          id: strict_priority_enabled
+          value: 'false'
+      - lambda: 'id(physical_priority_mode).publish_state(false);'
+
+# Physical 2-Pin Wall Switch (D2 / GPIO4) with Priority & Debounce
 binary_sensor:
   - platform: gpio
     pin:
@@ -177,15 +250,25 @@ binary_sensor:
       inverted: true
     name: "Physical Wall Switch"
     filters:
-      - delayed_on_off: 50ms  # Hardware debounce to prevent spark/double-flip glitches
-    # Only toggle when the switch is flipped after bootup is complete
+      - delayed_on_off: 50ms
     on_state:
       then:
         - if:
             condition:
               lambda: 'return id(system_ready);'
             then:
-              - switch.toggle: relay_1
+              - lambda: |-
+                  if (id(strict_priority_enabled)) {
+                    // Strict Physical Priority: Relay directly tracks the physical switch position
+                    if (x) {
+                      id(relay_1).turn_on();
+                    } else {
+                      id(relay_1).turn_off();
+                    }
+                  } else {
+                    // Standard 2-Way Toggle Mode: Flipping either switch toggles light
+                    id(relay_1).toggle();
+                  }
 ```
 
 ---
@@ -198,9 +281,11 @@ binary_sensor:
 3. Under **Discovered**, you will see **NodeMCU Relay Switch**.
 4. Click **Configure** $\rightarrow$ **Submit**.
 
-### Exposed Entities
-- `switch.relay_switch`: The main switch entity to turn the relay ON/OFF from dashboards and automations.
-- `binary_sensor.physical_wall_switch`: Shows the real-time open/closed status of your physical wall switch.
+### Exposed Entities & Controls
+- `switch.relay_switch`: Main appliance power switch.
+- `switch.remember_last_state`: Toggle whether to restore last relay state across total power loss.
+- `switch.physical_switch_priority_mode`: Toggle between **2-Way Toggle Mode** and **Strict Wall Switch Priority**.
+- `binary_sensor.physical_wall_switch`: Shows real-time position of the physical wall switch.
 
 ### Home Assistant Dashboard Card (Lovelace YAML)
 ```yaml
@@ -210,6 +295,10 @@ entities:
   - entity: switch.relay_switch
     name: Room Light
     icon: mdi:lightbulb
+  - entity: switch.remember_last_state
+    name: Remember Last State (Power Cut)
+  - entity: switch.physical_switch_priority_mode
+    name: Wall Switch Strict Priority
   - entity: binary_sensor.physical_wall_switch
     name: Wall Switch Position
 ```
