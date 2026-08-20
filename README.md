@@ -108,12 +108,29 @@ The configuration file is saved at `nodemcu-relay.yaml`:
 esphome:
   name: nodemcu-switch
   friendly_name: "NodeMCU Relay Switch"
+  # Enable switch actions only after boot state restoration completes (prevents false toggle on startup)
+  on_boot:
+    priority: -100
+    then:
+      - delay: 1s
+      - globals.set:
+          id: system_ready
+          value: 'true'
 
 esp8266:
   board: nodemcuv2
+  restore_from_flash: true  # Saves relay state to flash memory to survive power cuts
+
+# Global flag to ignore initial physical switch reading during boot
+globals:
+  - id: system_ready
+    type: bool
+    restore_value: no
+    initial_value: 'false'
 
 # Home Assistant Native API
 api:
+  reboot_timeout: 0s  # Disable auto-reboot when HA is disconnected (maintains physical switch priority)
 
 # OTA Updates (wirelessly over Wi-Fi)
 ota:
@@ -127,6 +144,7 @@ wifi:
   ssid: "Digi5 Ltd"
   password: "Real7235"
   fast_connect: true
+  reboot_timeout: 0s  # Disable auto-reboot when router is offline (physical switch always works instantly)
 
   # Fallback hotspot if router is offline
   ap:
@@ -139,7 +157,7 @@ captive_portal:
 web_server:
   port: 80
 
-# 5V Relay Control Output (D5 / GPIO14)
+# 5V Relay Control Output (D5 / GPIO14) with Last State Memory
 switch:
   - platform: gpio
     pin:
@@ -148,9 +166,9 @@ switch:
     id: relay_1
     name: "Relay Switch"
     icon: "mdi:power-socket-us"
-    restore_mode: RESTORE_DEFAULT_OFF
+    restore_mode: RESTORE_DEFAULT_OFF  # Remembers last state across reboots / power loss
 
-# Physical 2-Pin Wall Switch (D2 / GPIO4)
+# Physical 2-Pin Wall Switch (D2 / GPIO4) with Boot Shield
 binary_sensor:
   - platform: gpio
     pin:
@@ -160,10 +178,14 @@ binary_sensor:
     name: "Physical Wall Switch"
     filters:
       - delayed_on_off: 50ms  # Hardware debounce to prevent spark/double-flip glitches
-    # Flips relay whenever the physical wall switch changes state (2-way sync)
+    # Only toggle when the switch is flipped after bootup is complete
     on_state:
       then:
-        - switch.toggle: relay_1
+        - if:
+            condition:
+              lambda: 'return id(system_ready);'
+            then:
+              - switch.toggle: relay_1
 ```
 
 ---
