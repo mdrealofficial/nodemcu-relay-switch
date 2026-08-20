@@ -1,0 +1,59 @@
+esphome:
+  name: nodemcu-switch
+  friendly_name: "NodeMCU Relay Switch"
+
+esp8266:
+  board: nodemcuv2
+
+# Home Assistant Native API
+api:
+
+# OTA Updates
+ota:
+  platform: esphome
+
+# Serial logging
+logger:
+
+# Wi-Fi Configuration
+wifi:
+  ssid: "Digi5 Ltd"
+  password: "Real7235"
+  fast_connect: true
+
+  # Fallback hotspot if Wi-Fi cannot be reached
+  ap:
+    ssid: "Nodemcu-Switch-Hotspot"
+    password: "fallbackpassword"
+
+captive_portal:
+
+# Built-in local web dashboard (can be opened in browser via IP)
+web_server:
+  port: 80
+
+# The 5V Relay Control (D5 / GPIO14)
+switch:
+  - platform: gpio
+    pin:
+      number: D5
+      inverted: true  # Active-LOW: ON = 0V (LOW triggers relay), OFF = 3.3V (HIGH turns it off)
+    id: relay_1
+    name: "Relay Switch"
+    icon: "mdi:power-socket-us"
+    restore_mode: RESTORE_DEFAULT_OFF
+
+# Physical 2-Pin Wall Switch (D2 / GPIO4)
+binary_sensor:
+  - platform: gpio
+    pin:
+      number: D2
+      mode: INPUT_PULLUP
+      inverted: true
+    name: "Physical Wall Switch"
+    filters:
+      - delayed_on_off: 50ms  # Prevents mechanical contact bounce/glitches
+    # Flips relay whenever physical switch changes position (rocker/toggle switch)
+    on_state:
+      then:
+        - switch.toggle: relay_1
